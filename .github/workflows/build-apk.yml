@@ -1,0 +1,246 @@
+name: Build & Release APK TVQuu
+
+on:
+  push:
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+concurrency:
+  group: tvquu-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android 34 SDK & Licenses
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER=$(find "$SDK_DIR/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses > /dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Decode & verify permanent signing keystore (agar update tanpa hapus app lama)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "KEYSTORE_BASE64 belum diatur di GitHub Secrets. Membuat APK debug saja."
+            exit 0
+          fi
+
+          KS_FILE="$GITHUB_WORKSPACE/tvquu-input.ks"
+          KS_OUT="$GITHUB_WORKSPACE/tvquu-ci.jks"
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KS_FILE"
+
+          cat > /tmp/VerifyKs.java << 'JAVA_EOF'
+          import java.io.BufferedWriter;
+          import java.io.FileInputStream;
+          import java.io.FileOutputStream;
+          import java.io.OutputStreamWriter;
+          import java.nio.charset.StandardCharsets;
+          import java.security.Key;
+          import java.security.KeyStore;
+          import java.security.PrivateKey;
+          import java.security.cert.Certificate;
+          import java.util.ArrayList;
+          import java.util.Enumeration;
+          import java.util.LinkedHashSet;
+          import java.util.List;
+          import java.util.Set;
+
+          public class VerifyKs {
+              public static void main(String[] args) throws Exception {
+                  String path = env("KS_FILE");
+                  String outPath = env("KS_OUT");
+                  String ghEnv = env("GITHUB_ENV");
+                  String rawStore = env("KEYSTORE_PASSWORD");
+                  String rawKey = env("KEY_PASSWORD");
+                  String rawAlias = env("KEY_ALIAS").replace("\r", "").replace("\n", "").trim();
+
+                  Set<String> storeCandidates = new LinkedHashSet<>();
+                  addVariants(storeCandidates, rawStore);
+                  addVariants(storeCandidates, rawKey);
+
+                  KeyStore ks = null;
+                  String usedStoreType = null;
+                  Exception lastOpen = null;
+                  for (String t : new String[]{"PKCS12", "JKS"}) {
+                      for (String sp : storeCandidates) {
+                          if (sp == null) continue;
+                          try {
+                              KeyStore c = KeyStore.getInstance(t);
+                              try (FileInputStream fis = new FileInputStream(path)) {
+                                  c.load(fis, sp.toCharArray());
+                              }
+                              ks = c;
+                              usedStoreType = t;
+                              break;
+                          } catch (Exception e) {
+                              lastOpen = e;
+                          }
+                      }
+                      if (ks != null) break;
+                  }
+
+                  if (ks == null) {
+                      System.out.println("::error::Gagal membuka keystore. Periksa KEYSTORE_BASE64 atau KEYSTORE_PASSWORD.");
+                      if (lastOpen != null) {
+                          System.out.println("Detail: " + lastOpen.getClass().getName() + ": " + lastOpen.getMessage());
+                      }
+                      System.exit(1);
+                  }
+                  System.out.println("Keystore berhasil dibuka sebagai: " + usedStoreType);
+
+                  String realAlias = null;
+                  List<String> keyAliases = new ArrayList<>();
+                  Enumeration<String> en = ks.aliases();
+                  while (en.hasMoreElements()) {
+                      String a = en.nextElement();
+                      boolean isKey = ks.isKeyEntry(a);
+                      System.out.println(" - alias: " + a + " (privateKey=" + isKey + ")");
+                      if (isKey) keyAliases.add(a);
+                      if (a.equalsIgnoreCase(rawAlias)) realAlias = a;
+                  }
+
+                  if (realAlias == null && keyAliases.size() == 1) {
+                      realAlias = keyAliases.get(0);
+                      System.out.println("::warning::KEY_ALIAS tidak cocok persis, otomatis memakai satu-satunya private key alias di keystore.");
+                  }
+                  if (realAlias == null) {
+                      System.out.println("::error::KEY_ALIAS tidak ditemukan di keystore. Lihat daftar alias di atas.");
+                      System.exit(2);
+                  }
+
+                  Set<String> keyCandidates = new LinkedHashSet<>();
+                  addVariants(keyCandidates, rawKey);
+                  addVariants(keyCandidates, rawStore);
+                  keyCandidates.add("");
+
+                  Key key = null;
+                  String usedKeyPass = null;
+                  Exception lastKeyErr = null;
+                  for (String kp : keyCandidates) {
+                      try {
+                          Key candidate = ks.getKey(realAlias, kp.toCharArray());
+                          if (candidate instanceof PrivateKey) {
+                              key = candidate;
+                              usedKeyPass = kp;
+                              break;
+                          } else {
+                              System.out.println("Entry bukan PrivateKey: " + (candidate == null ? "null" : candidate.getClass().getName()));
+                          }
+                      } catch (Exception e) {
+                          lastKeyErr = e;
+                          System.out.println("Percobaan baca key gagal: " + e.getClass().getName() + ": " + e.getMessage());
+                      }
+                  }
+
+                  if (!(key instanceof PrivateKey)) {
+                      System.out.println("::error::Gagal membaca PrivateKey dari alias di keystore. Pastikan KEY_PASSWORD & KEYSTORE_PASSWORD benar (atau buat keystore baru di Termux dengan password yang sama).");
+                      if (lastKeyErr != null) {
+                          System.out.println("Detail akhir: " + lastKeyErr.getClass().getName() + ": " + lastKeyErr.getMessage());
+                      }
+                      System.exit(3);
+                  }
+
+                  Certificate[] chain = ks.getCertificateChain(realAlias);
+                  if (chain == null || chain.length == 0) {
+                      System.out.println("::error::Certificate chain kosong untuk alias tersebut.");
+                      System.exit(4);
+                  }
+
+                  // Normalisasi ke JKS bersih (kunci privat & sertifikat 100% identik, tanpa bug PKCS12 AGP)
+                  String normPass = (usedKeyPass != null && usedKeyPass.length() >= 6) ? usedKeyPass : "tvquu_ci_store_pass";
+                  KeyStore outKs = KeyStore.getInstance("JKS");
+                  outKs.load(null, null);
+                  outKs.setKeyEntry(realAlias, key, normPass.toCharArray(), chain);
+                  try (FileOutputStream fos = new FileOutputStream(outPath)) {
+                      outKs.store(fos, normPass.toCharArray());
+                  }
+
+                  String delim = "TVQUU_EOF_" + System.nanoTime();
+                  try (BufferedWriter w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(ghEnv, true), StandardCharsets.UTF_8))) {
+                      w.write("KEYSTORE_PATH=" + outPath + "\n");
+                      w.write("KEYSTORE_TYPE=jks\n");
+                      w.write("KEY_ALIAS<<" + delim + "\n" + realAlias + "\n" + delim + "\n");
+                      w.write("KEYSTORE_PASSWORD<<" + delim + "\n" + normPass + "\n" + delim + "\n");
+                      w.write("KEY_PASSWORD<<" + delim + "\n" + normPass + "\n" + delim + "\n");
+                  }
+                  System.out.println("OK! Keystore terverifikasi & dinormalisasi ke JKS bersih (chain=" + chain.length + ").");
+              }
+
+              private static String env(String name) {
+                  String v = System.getenv(name);
+                  return v != null ? v : "";
+              }
+
+              private static void addVariants(Set<String> set, String raw) {
+                  if (raw == null || raw.isEmpty()) return;
+                  set.add(raw);
+                  String noCr = raw.replace("\r", "").replace("\n", "");
+                  if (!noCr.isEmpty()) set.add(noCr);
+                  String trimmed = noCr.trim();
+                  if (!trimmed.isEmpty()) set.add(trimmed);
+              }
+          }
+          JAVA_EOF
+
+          KS_FILE="$KS_FILE" KS_OUT="$KS_OUT" java /tmp/VerifyKs.java
+          rm -f /tmp/VerifyKs.java "$KS_FILE"
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Debug & Release APK
+        run: |
+          gradle assembleDebug --no-daemon
+          gradle assembleRelease --no-daemon
+          mkdir -p out_apk
+          if [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            cp app/build/outputs/apk/release/app-release.apk out_apk/TVQuu-release.apk
+          fi
+          cp app/build/outputs/apk/debug/app-debug.apk out_apk/TVQuu-debug.apk
+          rm -f "$GITHUB_WORKSPACE/tvquu-ci.jks"
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TVQuu-Android6-STB-Debug-APK
+          path: out_apk/TVQuu-debug.apk
+
+      - name: Upload Release APK Artifact
+        if: ${{ hashFiles('out_apk/TVQuu-release.apk') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: TVQuu-Android6-STB-Release-APK
+          path: out_apk/TVQuu-release.apk
+
+      - name: Publish GitHub Release (untuk Auto-Update Popup di APK)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: out_apk/*.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
