@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+    <path android:fillColor="#0B1220" android:pathData="M0,0h320v180h-320z" />
+    <path android:fillColor="#111C33" android:pathData="M0,0h132l-26,180h-106z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="4.5"
+        android:strokeLineCap="round"
+        android:pathData="M62,56 L45,39" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="4.5"
+        android:strokeLineCap="round"
+        android:pathData="M70,56 L87,39" />
+    <path android:fillColor="#F59E0B" android:pathData="M45,35a4,4 0 1,0 0,8a4,4 0 1,0 0,-8z" />
+    <path android:fillColor="#F59E0B" android:pathData="M87,35a4,4 0 1,0 0,8a4,4 0 1,0 0,-8z" />
+    <path
+        android:fillColor="#0EA5E9"
+        android:pathData="M34,56h64c6.6,0 12,5.4 12,12v42c0,6.6 -5.4,12 -12,12h-64c-6.6,0 -12,-5.4 -12,-12v-42c0,-6.6 5.4,-12 12,-12z" />
+    <path
+        android:fillColor="#091324"
+        android:pathData="M36,64h60c3.3,0 6,2.7 6,6v34c0,3.3 -2.7,6 -6,6h-60c-3.3,0 -6,-2.7 -6,-6v-34c0,-3.3 2.7,-6 6,-6z" />
+    <path android:fillColor="#F8FAFC" android:pathData="M44,76h20v5.5h-7v15.5h-6v-15.5h-7z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="5.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M70,77 L79,95 L88,77" />
+    <path android:fillColor="#F8FAFC" android:pathData="M148,70h128v11h-128z" />
+    <path android:fillColor="#38BDF8" android:pathData="M148,93h90v7h-90z" />
+    <path android:fillColor="#F59E0B" android:pathData="M148,112h42v6h-42z" />
+    <path android:fillColor="#334155" android:pathData="M198,112h78v6h-78z" />
+</vector>
